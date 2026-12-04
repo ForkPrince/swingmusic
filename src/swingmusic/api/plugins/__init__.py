@@ -268,6 +268,10 @@ class ScrobbleAccountSessionBody(BaseModel):
     token: str = Field(description="The auth token from the browser approval flow")
 
 
+class ScrobbleAccountPath(BaseModel):
+    account_id: str = Field(description="The ID of the scrobble account")
+
+
 def _account_plugin(account: dict):
     """Plugin bound to an account, for token/session exchange."""
     userid = get_current_userid()
@@ -333,11 +337,12 @@ def create_scrobble_account(body: ScrobbleAccountBody):
 
 
 @api.post("/scrobble-accounts/<account_id>/session")
-def create_scrobble_account_session(account_id: str, body: ScrobbleAccountSessionBody):
+def create_scrobble_account_session(path: ScrobbleAccountPath, body: ScrobbleAccountSessionBody):
     """
     Finish connecting a Last.fm-family account: exchange the browser
     auth token for a session key and store it on the account.
     """
+    account_id = path.account_id
     if not body.token:
         return {"error": "Missing token"}, 400
 
@@ -360,10 +365,11 @@ def create_scrobble_account_session(account_id: str, body: ScrobbleAccountSessio
 
 
 @api.delete("/scrobble-accounts/<account_id>")
-def delete_scrobble_account(account_id: str):
+def delete_scrobble_account(path: ScrobbleAccountPath):
     """
     Remove a scrobble account
     """
+    account_id = path.account_id
     config = UserConfig()
     if not delete_account(config, get_current_userid(), account_id):
         return {"error": "Account not found"}, 404
@@ -371,13 +377,14 @@ def delete_scrobble_account(account_id: str):
 
 
 @api.post("/scrobble-accounts/<account_id>/auth-token")
-def get_scrobble_account_auth_token(account_id: str):
+def get_scrobble_account_auth_token(path: ScrobbleAccountPath):
     """
     Start connecting a Last.fm-family account: ask the service for an
     auth token and return the approval page URL. The API key/secret
     never leave the server — the token is minted here, the user approves
     it in the browser, and POST .../session finishes the connection.
     """
+    account_id = path.account_id
     config = UserConfig()
     current_user = get_current_userid()
     account = find_account(get_scrobble_accounts(config, current_user), account_id)
