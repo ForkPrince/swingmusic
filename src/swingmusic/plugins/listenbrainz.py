@@ -1,19 +1,20 @@
 import json
 import logging
 import re
+import threading
 import time
 import uuid
-import requests
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
+
+import requests
 
 from swingmusic.config import UserConfig
+from swingmusic.logger import log as _log
 from swingmusic.models.track import Track
+from swingmusic.plugins import Plugin, plugin_method
 from swingmusic.settings import Paths
 from swingmusic.utils.threading import background
-from swingmusic.plugins import Plugin, plugin_method
-
-from swingmusic.logger import log as _log
 
 log = _log or logging.getLogger(__name__)
 
@@ -26,6 +27,13 @@ _VERSION: str | None = None
 class ListenBrainzPlugin(Plugin):
     UPLOADING_DUMPS = False
 
+    _LB_LOCK = threading.Lock()
+    _LB_LAST_CALL = 0.0
+    _LB_RATE_LIMIT_UNTIL = 0.0
+    _LB_MIN_INTERVAL = 1.05
+
+    SubmitOutcome = Literal["ok", "retry", "drop", "auth"]
+
     def __init__(self, current_userid: int):
         self.config = UserConfig()
         self.current_userid = current_userid
@@ -33,27 +41,71 @@ class ListenBrainzPlugin(Plugin):
         token = self.config.listenbrainzTokens.get(str(self.current_userid), "")
         self.set_active(bool(token))
 
-    def _get_headers(self) -> dict[str, str]:
-        token = self.config.listenbrainzTokens.get(str(self.current_userid), "")
+    def _user_agent(self) -> str:
+        ver = self._get_version() or "dev"
+        return f"SwingMusic/{ver} ( https://github.com/swingmx/swingmusic )"
+
+    @classmethod
+    def _throttle(cls) -> None:
+        """Wait until at least _LB_MIN_INTERVAL has passed since the last
+        ListenBrainz call, honouring a 429-imposed wait if one was set."""
+        with cls._LB_LOCK:
+            wait_until = max(cls._LB_LAST_CALL + cls._LB_MIN_INTERVAL, cls._LB_RATE_LIMIT_UNTIL)
+            delay = wait_until - time.monotonic()
+            if delay > 0:
+                time.sleep(delay)
+            cls._LB_LAST_CALL = time.monotonic()
+
+    @classmethod
+    def _note_rate_limit(cls, res) -> None:
+        """If the server says we are rate limited, push the next allowed
+        call out so the next attempt does not hammer it again."""
+        try:
+            if res.status_code != 429:
+                return
+            wait = res.headers.get("Retry-After") or res.headers.get("X-RateLimit-Reset-In")
+            delay = float(wait) if wait is not None else 60.0
+        except Exception:
+            delay = 60.0
+        with cls._LB_LOCK:
+            cls._LB_RATE_LIMIT_UNTIL = max(cls._LB_RATE_LIMIT_UNTIL, time.monotonic() + delay)
+
+    def _get_headers(self, token: str | None = None) -> dict[str, str]:
+        if token is None:
+            token = self.config.listenbrainzTokens.get(str(self.current_userid), "")
         return {
             "Authorization": f"Token {token}",
             "Content-Type": "application/json",
+            "User-Agent": self._user_agent(),
         }
 
     def _get_base_url(self) -> str:
         return self.config.listenbrainzBaseUrl.rstrip("/")
 
-    def validate_token(self, token: str, base_url: str | None = None) -> bool:
+    def validate_token(self, token: str, base_url: str | None = None) -> str | None:
+        """Validate a token against GET /1/validate-token.
+
+        Returns the ListenBrainz user_name when the token is valid, else None.
+
+        NOTE: per the API docs, BOTH a valid and an invalid token answer
+        HTTP 200 with ``"code": 200`` in the body — the only thing that
+        distinguishes them is ``"valid": true/false``. Checking the status
+        code or ``code`` alone accepts every token, so ``valid`` is the
+        only signal used here.
+        """
         url = f"{(base_url or self._get_base_url()).rstrip('/')}/1/validate-token"
         try:
+            self._throttle()
             res = requests.get(
-                url, headers={"Authorization": f"Token {token}"}, timeout=10
+                url, headers=self._get_headers(token), timeout=10
             )
             data = res.json()
-            return data.get("valid") is True or res.status_code == 200 and data.get("code") == 200
+            if res.status_code == 200 and data.get("valid") is True:
+                return data.get("user_name") or ""
+            return None
         except Exception as e:
             log.warn(f"ListenBrainz validate error: {e}")
-            return False
+            return None
 
     def _build_payload(self, track: Track, timestamp: int | None, listen_type: str) -> dict[str, Any]:
         artist_names = [a.get("name") for a in (track.artists or []) if a.get("name")]
@@ -212,17 +264,15 @@ class ListenBrainzPlugin(Plugin):
             out["isrc"] = isrc.upper() if re.match(r"^[A-Za-z0-9\-]+$", isrc) else isrc
         spotify_id = lookup("spotifyid", "spotifytrackid", "spotifyurl", "spotify_id")
         if spotify_id:
-            if spotify_id.startswith("http"):
-                out["spotify_id"] = spotify_id
-                m = re.search(r"track/([a-zA-Z0-9]+)", spotify_id)
-                if m and "spotify_id" not in out:
-                    out["spotify_id"] = f"https://open.spotify.com/track/{m.group(1)}"
+            m = re.search(r"track/([a-zA-Z0-9]{22})", spotify_id)
+            if m:
+                out["spotify_id"] = f"https://open.spotify.com/track/{m.group(1)}"
+            elif re.match(r"^spotify:track:([a-zA-Z0-9]{22})$", spotify_id):
+                out["spotify_id"] = f"https://open.spotify.com/track/{spotify_id.rsplit(':', 1)[-1]}"
             elif re.match(r"^[a-zA-Z0-9]{22}$", spotify_id):
                 out["spotify_id"] = f"https://open.spotify.com/track/{spotify_id}"
-            else:
-                out["spotify_id"] = spotify_id
         origin = lookup("originurl", "origin_url", "url", "website")
-        if origin and origin.startswith("http") and "spotify_id" not in out:
+        if origin and origin.startswith(("http://", "https://")):
             out["origin_url"] = origin
         for lb_key, cands in [
             ("recording_mbid", ["musicbrainztrackid", "musicbrainzrecordingid", "recordingmbid"]),
@@ -285,47 +335,58 @@ class ListenBrainzPlugin(Plugin):
         except Exception:
             return {}
 
-    def _post_listens(self, payload: dict[str, Any]) -> bool:
+    def _post_listens(self, payload: dict[str, Any]) -> SubmitOutcome:
+        """POST a listen document to /1/submit-listens.
+
+        Per the API docs a 200 means the listen(s) were accepted, 400 means
+        the JSON was invalid, and 401 means the token was rejected. A 400 is
+        permanent for that payload, a 401 is permanent until the user saves
+        a new token, and only 429/5xx/network errors are worth retrying.
+        """
         url = f"{self._get_base_url()}/1/submit-listens"
         try:
+            self._throttle()
             res = requests.post(url, headers=self._get_headers(), json=payload, timeout=15)
         except Exception as e:
             log.warn(f"ListenBrainz request error: {e}")
-            return False
+            return "retry"
 
         if res.status_code in (200, 202):
-            try:
-                data = res.json()
-                if data.get("status") == "ok":
-                    return True
-            except Exception:
-                pass
-            return True
+            return "ok"
+
+        if res.status_code == 429:
+            self._note_rate_limit(res)
+            log.warn("ListenBrainz rate limited (429); listen kept for retry")
+            return "retry"
 
         try:
             body = res.json()
         except Exception:
             body = res.text
 
-        log.error(f"ListenBrainz submit error {res.status_code}: {body}")
-
         if res.status_code == 401:
-            return False
+            log.error("ListenBrainz rejected the token (401). Re-enter the token in Settings > Plugins > ListenBrainz; queued listens are kept, nothing will be retried until then.")
+            return "auth"
 
-        return False
+        if res.status_code == 400:
+            log.error(f"ListenBrainz rejected the listen as invalid (400): {body}. Dropping it instead of retrying it forever.")
+            return "drop"
+
+        log.error(f"ListenBrainz submit error {res.status_code}: {body}")
+        return "retry"
 
     @plugin_method
     @background
     def scrobble(self, track: Track, timestamp: int):
         payload = self._build_payload(track, timestamp, "single")
-        success = self._post_listens(payload)
+        outcome = self._post_listens(payload)
 
-        if not success:
+        if outcome == "retry":
             self.dump_scrobble(payload)
-        else:
+        elif outcome == "ok":
             self.upload_dumps()
 
-        return success
+        return outcome == "ok"
 
     @plugin_method
     @background
@@ -366,8 +427,10 @@ class ListenBrainzPlugin(Plugin):
                     file.unlink(missing_ok=True)
                     continue
 
-                success = self._post_listens(data)
-                if success:
+                outcome = self._post_listens(data)
+                if outcome == "ok":
+                    file.unlink(missing_ok=True)
+                elif outcome == "drop":
                     file.unlink(missing_ok=True)
                 else:
                     break

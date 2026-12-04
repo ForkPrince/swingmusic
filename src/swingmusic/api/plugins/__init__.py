@@ -1,6 +1,6 @@
-from flask_openapi3 import Tag
-from flask_openapi3 import APIBlueprint
+from flask_openapi3 import APIBlueprint, Tag
 from pydantic import BaseModel, Field
+
 from swingmusic.api.auth import admin_required
 from swingmusic.config import UserConfig
 from swingmusic.db.userdata import PluginTable
@@ -124,17 +124,18 @@ def set_listenbrainz_token(body: ListenBrainzTokenBody):
     config = UserConfig()
     current_user = get_current_userid()
 
+    plugin = ListenBrainzPlugin(current_userid=current_user)
+    user_name = plugin.validate_token(body.token, base_url)
+    if user_name is None:
+        return {"error": "Invalid token"}, 401
+
     if base_url:
         config.listenbrainzBaseUrl = base_url
-
-    plugin = ListenBrainzPlugin(current_userid=current_user)
-    if not plugin.validate_token(body.token, base_url):
-        return {"error": "Invalid token"}, 401
 
     config.listenbrainzTokens[str(current_user)] = body.token
     config.listenbrainzTokens = config.listenbrainzTokens
 
-    return {"status": "success"}
+    return {"status": "success", "user_name": user_name}
 
 
 @api.delete("/listenbrainz/token")
@@ -165,5 +166,5 @@ def listenbrainz_status():
         return {"connected": False}
 
     plugin = ListenBrainzPlugin(current_userid=current_user)
-    valid = plugin.validate_token(token)
-    return {"connected": valid, "base_url": config.listenbrainzBaseUrl}
+    user_name = plugin.validate_token(token)
+    return {"connected": user_name is not None, "user_name": user_name or "", "base_url": config.listenbrainzBaseUrl}
