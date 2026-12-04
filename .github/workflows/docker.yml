@@ -26,7 +26,7 @@ jobs:
 
       - name: Read app version
         id: version
-        run: echo "version=$(cat backend/version.txt)" >> $GITHUB_OUTPUT
+        run: echo "version=$(cat backend/version.txt)+${GITHUB_SHA::7}" >> $GITHUB_OUTPUT
 
       - name: Build UI
         run: |
@@ -35,7 +35,7 @@ jobs:
           yarn build
           mkdir -p /tmp/client
           cp -r dist/* /tmp/client/
-          cp "$GITHUB_WORKSPACE/backend/version.txt" /tmp/client/version.txt
+          printf '%s' "${{ steps.version.outputs.version }}" > /tmp/client/version.txt
           cd /tmp
           zip -r $GITHUB_WORKSPACE/backend/src/swingmusic/client.zip client
 
