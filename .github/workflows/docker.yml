@@ -24,6 +24,10 @@ jobs:
           repository: ${{ github.repository_owner }}/webclient
           path: frontend
 
+      - name: Read app version
+        id: version
+        run: echo "version=$(cat backend/version.txt)" >> $GITHUB_OUTPUT
+
       - name: Build UI
         run: |
           cd frontend
@@ -31,6 +35,7 @@ jobs:
           yarn build
           mkdir -p /tmp/client
           cp -r dist/* /tmp/client/
+          cp "$GITHUB_WORKSPACE/backend/version.txt" /tmp/client/version.txt
           cd /tmp
           zip -r $GITHUB_WORKSPACE/backend/src/swingmusic/client.zip client
 
@@ -54,5 +59,7 @@ jobs:
           context: ./backend
           push: true
           tags: ghcr.io/${{ steps.lowercase.outputs.repo }}:latest
+          build-args: |
+            app_version=${{ steps.version.outputs.version }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
