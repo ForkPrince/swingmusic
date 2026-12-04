@@ -117,7 +117,7 @@ class ListenBrainzPlugin(Plugin):
                 return data.get("user_name") or ""
             return None
         except Exception as e:
-            log.warn(f"ListenBrainz validate error: {e}")
+            log.warn(f"ListenBrainz [{url}] validate error: {e}")
             return None
 
     def _build_payload(self, track: Track, timestamp: int | None, listen_type: str) -> dict[str, Any]:
@@ -356,12 +356,13 @@ class ListenBrainzPlugin(Plugin):
         permanent for that payload, a 401 is permanent until the user saves
         a new token, and only 429/5xx/network errors are worth retrying.
         """
-        url = f"{self._get_base_url()}/1/submit-listens"
+        base = self._get_base_url()
+        url = f"{base}/1/submit-listens"
         try:
             self._throttle()
             res = requests.post(url, headers=self._get_headers(), json=payload, timeout=15)
         except Exception as e:
-            log.warn(f"ListenBrainz request error: {e}")
+            log.warn(f"ListenBrainz [{base}] request error: {e}")
             return "retry"
 
         if res.status_code in (200, 202):
@@ -369,7 +370,7 @@ class ListenBrainzPlugin(Plugin):
 
         if res.status_code == 429:
             self._note_rate_limit(res)
-            log.warn("ListenBrainz rate limited (429); listen kept for retry")
+            log.warn(f"ListenBrainz [{base}] rate limited (429); listen kept for retry")
             return "retry"
 
         try:
@@ -378,14 +379,14 @@ class ListenBrainzPlugin(Plugin):
             body = res.text
 
         if res.status_code == 401:
-            log.error("ListenBrainz rejected the token (401). Re-enter the token in Settings > Plugins > ListenBrainz; queued listens are kept, nothing will be retried until then.")
+            log.error(f"ListenBrainz [{base}] rejected the token (401). Re-enter the token in Settings > Plugins > ListenBrainz; queued listens are kept, nothing will be retried until then.")
             return "auth"
 
         if res.status_code == 400:
-            log.error(f"ListenBrainz rejected the listen as invalid (400): {body}. Dropping it instead of retrying it forever.")
+            log.error(f"ListenBrainz [{base}] rejected the listen as invalid (400): {body}. Dropping it instead of retrying it forever.")
             return "drop"
 
-        log.error(f"ListenBrainz submit error {res.status_code}: {body}")
+        log.error(f"ListenBrainz [{base}] submit error {res.status_code}: {body}")
         return "retry"
 
     @plugin_method
@@ -408,7 +409,7 @@ class ListenBrainzPlugin(Plugin):
         try:
             self._post_listens(payload)
         except Exception as e:
-            log.warn(f"ListenBrainz playing_now error: {e}")
+            log.warn(f"ListenBrainz [{self._get_base_url()}] playing_now error: {e}")
 
     def dump_scrobble(self, data: dict[str, Any]):
         dump_dir = Paths().plugins_path / self._dump_dir_name()

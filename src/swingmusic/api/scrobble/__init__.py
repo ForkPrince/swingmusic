@@ -1,4 +1,5 @@
 import locale
+import logging
 from gettext import ngettext
 from typing import Literal
 
@@ -11,6 +12,7 @@ from swingmusic.config import UserConfig
 from swingmusic.db.userdata import FavoritesTable, ScrobbleTable
 from swingmusic.lib.extras import get_extra_info
 from swingmusic.lib.recipes.recents import RecentlyPlayed
+from swingmusic.logger import log as _log
 from swingmusic.models.album import Album
 from swingmusic.models.stats import StatItem
 from swingmusic.models.track import Track
@@ -44,6 +46,8 @@ from swingmusic.utils.stats import (
 
 bp_tag = Tag(name="Logger", description="Log item plays")
 api = APIBlueprint("logger", __name__, url_prefix="/logger", abp_tags=[bp_tag])
+
+log = _log or logging.getLogger(__name__)
 
 
 class LogTrackBody(TrackHashSchema):
@@ -107,9 +111,18 @@ def log_track(body: LogTrackBody):
 
     if track.duration > 30 and body.duration >= min(track.duration / 2, 240):
         for account in get_scrobble_accounts(UserConfig(), get_current_userid()):
-            plugin = _plugin_for_account(account)
+            service = account.get("service")
+            api_url = account.get("api_url")
+            try:
+                plugin = _plugin_for_account(account)
+            except Exception as e:
+                log.error(f"Scrobble fan-out: could not build a plugin for the {service} account at {api_url}: {e}")
+                continue
             if plugin is not None and plugin.enabled:
+                log.info(f"Scrobbling to the {service} account at {api_url}")
                 plugin.scrobble(trackentry.tracks[0], timestamp)
+            else:
+                log.warn(f"Scrobble fan-out: skipping the {service} account at {api_url} (plugin unavailable or not connected)")
 
     return {"msg": "recorded"}, 201
 
