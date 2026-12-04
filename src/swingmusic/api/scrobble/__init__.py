@@ -1,27 +1,30 @@
-from gettext import ngettext
-from flask_openapi3 import Tag
-from flask_openapi3 import APIBlueprint
-import pendulum
-from pydantic import Field, BaseModel
-from swingmusic.api.apischemas import TrackHashSchema
-from typing import Literal
 import locale
+from gettext import ngettext
+from typing import Literal
 
+import pendulum
+from flask_openapi3 import APIBlueprint, Tag
+from pydantic import BaseModel, Field
+
+from swingmusic.api.apischemas import TrackHashSchema
+from swingmusic.config import UserConfig
 from swingmusic.db.userdata import FavoritesTable, ScrobbleTable
 from swingmusic.lib.extras import get_extra_info
 from swingmusic.lib.recipes.recents import RecentlyPlayed
 from swingmusic.models.album import Album
 from swingmusic.models.stats import StatItem
 from swingmusic.models.track import Track
-from swingmusic.plugins.lastfm import LastFmPlugin
+from swingmusic.plugins.accounts import get_scrobble_accounts
+from swingmusic.plugins.lastfm import LastFmPlugin, LibreFmPlugin
 from swingmusic.plugins.listenbrainz import ListenBrainzPlugin
-from swingmusic.serializers.artist import serialize_for_card
 from swingmusic.serializers.album import serialize_for_card as serialize_for_album_card
+from swingmusic.serializers.artist import serialize_for_card
 from swingmusic.serializers.track import serialize_track, serialize_tracks
 from swingmusic.settings import Defaults
 from swingmusic.store.albums import AlbumStore
 from swingmusic.store.artists import ArtistStore
 from swingmusic.store.tracks import TrackStore
+from swingmusic.utils.auth import get_current_userid
 from swingmusic.utils.dates import (
     get_date_range,
     get_duration_in_seconds,
@@ -38,8 +41,6 @@ from swingmusic.utils.stats import (
     get_artists_in_period,
     get_tracks_in_period,
 )
-from swingmusic.utils.auth import get_current_userid
-
 
 bp_tag = Tag(name="Logger", description="Log item plays")
 api = APIBlueprint("logger", __name__, url_prefix="/logger", abp_tags=[bp_tag])
@@ -104,26 +105,26 @@ def log_track(body: LogTrackBody):
     trackentry.increment_playcount(duration, timestamp)
     track = trackentry.tracks[0]
 
-    lastfm = LastFmPlugin(current_userid=get_current_userid())
-
-    if (
-        lastfm.enabled
-        and track.duration > 30
-        and body.duration >= min(track.duration / 2, 240)
-        # SEE: https://www.last.fm/api/scrobbling#when-is-a-scrobble-a-scrobble
-    ):
-        lastfm.scrobble(trackentry.tracks[0], timestamp)
-
-    lb = ListenBrainzPlugin(current_userid=get_current_userid())
-
-    if (
-        lb.enabled
-        and track.duration > 30
-        and body.duration >= min(track.duration / 2, 240)
-    ):
-        lb.scrobble(trackentry.tracks[0], timestamp)
+    if track.duration > 30 and body.duration >= min(track.duration / 2, 240):
+        for account in get_scrobble_accounts(UserConfig(), get_current_userid()):
+            plugin = _plugin_for_account(account)
+            if plugin is not None and plugin.enabled:
+                plugin.scrobble(trackentry.tracks[0], timestamp)
 
     return {"msg": "recorded"}, 201
+
+
+def _plugin_for_account(account: dict):
+    """The scrobbler plugin bound to one account, or None for an unknown service."""
+    userid = get_current_userid()
+    service = account.get("service")
+    if service == "listenbrainz":
+        return ListenBrainzPlugin(current_userid=userid, account=account)
+    if service == "librefm":
+        return LibreFmPlugin(current_userid=userid, account=account)
+    if service == "lastfm":
+        return LastFmPlugin(current_userid=userid, account=account)
+    return None
 
 
 @api.post("/track/playing")
@@ -136,9 +137,12 @@ def log_playing_now(body: TrackHashSchema):
     if trackentry is None:
         return {"msg": "Track not found."}, 404
 
-    lb = ListenBrainzPlugin(current_userid=get_current_userid())
-    if lb.enabled:
-        lb.submit_playing_now(trackentry.tracks[0])
+    for account in get_scrobble_accounts(UserConfig(), get_current_userid()):
+        if account.get("service") != "listenbrainz":
+            continue
+        lb = ListenBrainzPlugin(current_userid=get_current_userid(), account=account)
+        if lb.enabled:
+            lb.submit_playing_now(trackentry.tracks[0])
 
     return {"msg": "playing_now sent"}, 200
 

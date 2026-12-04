@@ -1,7 +1,8 @@
 import json
+from dataclasses import InitVar, asdict, dataclass, field
 from pathlib import Path
 from typing import Any
-from dataclasses import dataclass, asdict, field, InitVar
+
 from swingmusic.data import ARTIST_SPLIT_IGNORE_LIST
 from swingmusic.settings import Paths, Singleton
 
@@ -87,6 +88,12 @@ class UserConfig(metaclass=Singleton):
     lastfmApiKey: str = "0553005e93f9a4b4819d835182181806"
     lastfmApiSecret: str = "5e5306fbf3e8e3bc92f039b6c6c4bd4e"
     lastfmSessionKeys: dict[str, str] = field(default_factory=dict)
+    lastfmApiUrl: str = "http://ws.audioscrobbler.com/2.0/"
+    lastfmAuthUrl: str = "https://www.last.fm/api/auth/"
+    librefmApiKey: str = "0f488c532419d1205cba7eab458ec468"
+    librefmApiSecret: str = "a08bca6dc0a0d26ea7a44bbd3d8b2daa"
+    librefmSessionKeys: dict[str, str] = field(default_factory=dict)
+    scrobbleAccounts: dict[str, list[dict]] = field(default_factory=dict)
     listenbrainzTokens: dict[str, str] = field(default_factory=dict)
     listenbrainzBaseUrl: str = "https://api.listenbrainz.org"
     artistArticleAwareSorting: bool = False

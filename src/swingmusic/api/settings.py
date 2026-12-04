@@ -110,6 +110,8 @@ def get_all_settings():
     current_user = get_current_userid()
     config["lastfmSessionKey"] = config["lastfmSessionKeys"].get(str(current_user), "")
     del config["lastfmSessionKeys"]
+    config["librefmSessionKey"] = config["librefmSessionKeys"].get(str(current_user), "")
+    del config["librefmSessionKeys"]
     config["listenbrainzToken"] = config["listenbrainzTokens"].get(str(current_user), "")
     del config["listenbrainzTokens"]
 

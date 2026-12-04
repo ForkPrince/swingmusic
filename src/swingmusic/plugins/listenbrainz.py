@@ -34,12 +34,18 @@ class ListenBrainzPlugin(Plugin):
 
     SubmitOutcome = Literal["ok", "retry", "drop", "auth"]
 
-    def __init__(self, current_userid: int):
+    def __init__(self, current_userid: int, account: dict | None = None):
         self.config = UserConfig()
         self.current_userid = current_userid
+        self._account = account
         super().__init__("listenbrainz", "ListenBrainz scrobbler")
-        token = self.config.listenbrainzTokens.get(str(self.current_userid), "")
+        token = self._token()
         self.set_active(bool(token))
+
+    def _token(self) -> str:
+        if self._account is not None:
+            return self._account.get("token", "") or ""
+        return self.config.listenbrainzTokens.get(str(self.current_userid), "")
 
     def _user_agent(self) -> str:
         ver = self._get_version() or "dev"
@@ -72,7 +78,7 @@ class ListenBrainzPlugin(Plugin):
 
     def _get_headers(self, token: str | None = None) -> dict[str, str]:
         if token is None:
-            token = self.config.listenbrainzTokens.get(str(self.current_userid), "")
+            token = self._token()
         return {
             "Authorization": f"Token {token}",
             "Content-Type": "application/json",
@@ -80,7 +86,14 @@ class ListenBrainzPlugin(Plugin):
         }
 
     def _get_base_url(self) -> str:
+        if self._account is not None:
+            return (self._account.get("api_url") or "https://api.listenbrainz.org").rstrip("/")
         return self.config.listenbrainzBaseUrl.rstrip("/")
+
+    def _dump_dir_name(self) -> str:
+        if self._account is not None:
+            return f"listenbrainz-{self._account.get('id', '')[:8]}"
+        return "listenbrainz"
 
     def validate_token(self, token: str, base_url: str | None = None) -> str | None:
         """Validate a token against GET /1/validate-token.
@@ -398,7 +411,7 @@ class ListenBrainzPlugin(Plugin):
             log.warn(f"ListenBrainz playing_now error: {e}")
 
     def dump_scrobble(self, data: dict[str, Any]):
-        dump_dir = Paths().plugins_path / "listenbrainz"
+        dump_dir = Paths().plugins_path / self._dump_dir_name()
         if not dump_dir.exists():
             dump_dir.mkdir(parents=True, exist_ok=True)
 
@@ -410,7 +423,7 @@ class ListenBrainzPlugin(Plugin):
             return
 
         self.UPLOADING_DUMPS = True
-        dump_dir = Paths().plugins_path / "listenbrainz"
+        dump_dir = Paths().plugins_path / self._dump_dir_name()
 
         if not dump_dir.exists():
             self.UPLOADING_DUMPS = False
