@@ -45,6 +45,7 @@ class LastFmPlugin(Plugin):
         self.config = UserConfig()
         self.current_userid = current_userid
         self._account = account
+        self._auth_error: str | None = None
         super().__init__(self.SERVICE_NAME, f"{self.SERVICE_LABEL} scrobbler")
         self.set_active(
             bool(
@@ -131,18 +132,36 @@ class LastFmPlugin(Plugin):
 
     def get_session_info(self, token: str):
         """Exchange an auth token for a session, returning its key and
-        the account's user name (or None if the exchange failed)."""
+        the account's user name (or None if the exchange failed). On
+        failure, `self._auth_error` holds the service's own message so
+        the caller can show it instead of a generic error."""
         data = {
             "method": "auth.getSession",
             "token": token,
         }
 
+        res = None
         try:
             res = self.post(data, useSessionKey=False)
-            session = res.json()["session"]
+            payload = res.json()
+            session = payload["session"]
+            self._auth_error = None
             return {"key": session["key"], "name": session.get("name", "")}
         except Exception as e:
-            print("get_session_key error", e)
+            message = None
+            if res is not None:
+                try:
+                    payload = res.json()
+                    if isinstance(payload, dict):
+                        message = payload.get("message")
+                except Exception:
+                    pass
+            self._auth_error = str(message) if message else (str(e) or "Invalid token")
+            log.error(
+                "get_session_info failed: %s (response: %s)",
+                self._auth_error,
+                getattr(res, "text", "")[:500] if res is not None else None,
+            )
             return None
 
     @plugin_method

@@ -357,7 +357,7 @@ def create_scrobble_account_session(path: ScrobbleAccountPath, body: ScrobbleAcc
     plugin = _account_plugin(account)
     info = plugin.get_session_info(body.token)
     if info is None:
-        return {"error": "Invalid token"}, 401
+        return {"error": getattr(plugin, "_auth_error", None) or "Invalid token"}, 401
     account["session_key"] = info["key"]
     account["user_name"] = info["name"]
     upsert_account(config, current_user, account)
